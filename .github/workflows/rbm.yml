@@ -1,33 +1,85 @@
+
 name: RBM
+
 on:
   workflow_dispatch:
+
   schedule:
     - cron: "30 5,11,17,23 * * *"
+
 permissions:
   contents: read
   pages: write
   id-token: write
+
 concurrency:
   group: pages
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+
     environment:
       name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # 1. Checkout repository
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Configure Python
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-      - uses: actions/cache@v4
+          cache-dependency-path: requirements.txt
+
+      # 3. Cache Cartopy geographic data
+      - name: Cache Cartopy data
+        uses: actions/cache@v4
         with:
           path: ~/.local/share/cartopy
-          key: cartopy-v1
-      - run: pip install -r requirements.txt
-      - run: python rbm.py
-      - uses: actions/upload-pages-artifact@v3
+          key: ${{ runner.os }}-cartopy-${{ hashFiles('requirements.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-cartopy-
+
+      # 4. Install dependencies
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      # 5. Verify environment
+      - name: Verify Python environment
+        run: |
+          python --version
+          python -m pip check
+          python -c "import numpy, scipy, xarray, cfgrib, eccodes, cartopy, shapely, matplotlib; print('All imports successful')"
+
+      # 6. Run RBM
+      - name: Run RBM
+        run: |
+          python -u rbm.py
+
+      # 7. Validate website output
+      - name: Validate output
+        run: |
+          test -d site
+          test -s site/index.html
+          test -s site/status.json
+          echo "Website output validation successful"
+
+      # 8. Upload GitHub Pages artifact
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
         with:
           path: site
-      - uses: actions/deploy-pages@v4
+
+      # 9. Deploy
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
