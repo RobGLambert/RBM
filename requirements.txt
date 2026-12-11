@@ -1,0 +1,9 @@
+numpy
+scipy
+requests
+xarray
+cfgrib
+eccodes
+matplotlib
+cartopy
+shapely
