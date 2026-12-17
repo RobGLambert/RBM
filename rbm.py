@@ -85,6 +85,7 @@ def plan(cycle, lead):
                        weight=recency * m["weight"](fhr) if ok else 0.0)
 
 
+
 def urls(item, product):
     m = MODELS[item["model"]]
     run = item["run"]
@@ -106,7 +107,7 @@ def urls(item, product):
         yield (
             f"{BASE}/{run:%Y%m%d}/WXO-DD/{m['path']}/"
             f"{run:%H}/{fhr:03d}/{name}",
-            kind
+            kind,
         )
 
 
