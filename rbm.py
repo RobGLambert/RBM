@@ -36,15 +36,37 @@ MODELS = {
     "GDPS":  dict(path="model_gdps/15km", grid="LatLon0.15",
                   every=12, back=12, max_h=240, weight=w_gdps),
 }
-# (name suffix, variable, kind), tried in order
+
 PRODUCTS = {
-    "snow": dict(unit="cm", levels=[0.2, 2, 5, 10, 15, 20, 30, 40, 50, 75, 100],
-                 names=[("", "Snow-Accum24h", "depth_m"), ("-WEonG", "Snow-Accum24h", "depth_m"),
-                        ("", "WEASN-Accum24h", "swe"), ("-WEonG", "WEASN-Accum24h", "swe")]),
-    "precip": dict(unit="mm", levels=[0.2, 2, 5, 10, 15, 20, 30, 40, 50, 75, 100, 150],
-                   names=[("", "Precip-Accum24h", "water"), ("-WEonG", "Precip-Accum24h", "water"),
-                          ("", "APCP-Accum24h", "water")]),
+    "snow": dict(
+        unit="cm",
+        levels=[0.2, 2, 5, 10, 15, 20, 30, 40, 50, 75, 100],
+        names=[]
+    ),
+    "precip": dict(
+        unit="mm",
+        levels=[0.2, 2, 5, 10, 15, 20, 30, 40, 50, 75, 100, 150],
+        names=[
+            ("", "Precip-Accum24h", "water"),
+            ("-WEonG", "Precip-Accum24h", "water"),
+            ("", "APCP-Accum24h", "water")
+        ]
+    )
 }
+
+# Explicit model-specific snowfall products.
+SNOW_PRODUCTS = {
+    "HRDPS": [
+        ("-WEonG", "WEASN-Accum24h", "swe", 1)
+    ],
+    "RDPS": [
+        ("", "Snow-Accum24h", "swe", 0)
+    ],
+    "GDPS": [
+        ("", "Snow-Accum24h", "swe", 0)
+    ]
+}
+
 DOMAINS = {"atlantic": (-78, -42, 40, 58), "maritimes": (-67, -54, 42, 48)}  # W, E, S, N
 
 # Regular target grid, so the blend still works if HRDPS is missing
@@ -62,12 +84,31 @@ def plan(cycle, lead):
             yield dict(model=model, slot=("current", "prior")[age], run=run, fhr=fhr,
                        weight=recency * m["weight"](fhr) if ok else 0.0)
 
+
 def urls(item, product):
-    m, run, fhr = MODELS[item["model"]], item["run"], item["fhr"]
-    for suffix, var, kind in PRODUCTS[product]["names"]:
-        name = (f"{run:%Y%m%dT%HZ}_MSC_{item['model']}{suffix}_{var}_Sfc_"
-                f"{m['grid']}_PT{fhr:03d}H.grib2")
-        yield f"{BASE}/{run:%Y%m%d}/WXO-DD/{m['path']}/{run:%H}/{fhr:03d}/{name}", kind
+    m = MODELS[item["model"]]
+    run = item["run"]
+
+    if product == "snow":
+        products = SNOW_PRODUCTS[item["model"]]
+    else:
+        products = PRODUCTS[product]["names"]
+
+    for suffix, var, kind, *offset in products:
+        hour_offset = offset[0] if offset else 0
+        fhr = item["fhr"] + hour_offset
+
+        name = (
+            f"{run:%Y%m%dT%HZ}_MSC_{item['model']}{suffix}_"
+            f"{var}_Sfc_{m['grid']}_PT{fhr:03d}H.grib2"
+        )
+
+        yield (
+            f"{BASE}/{run:%Y%m%d}/WXO-DD/{m['path']}/"
+            f"{run:%H}/{fhr:03d}/{name}",
+            kind
+        )
+
 
 def fetch(item, product):
     CACHE.mkdir(exist_ok=True)
@@ -118,36 +159,180 @@ def xyz(lat, lon):
 
 GRIDS = {}
 
+
 def load(path, kind):
-    """Read, convert units, regrid. Outside the model domain stays NaN, not zero."""
+    """Read, validate units, convert and regrid a GRIB field."""
+
     import cfgrib
-    ds = cfgrib.open_dataset(str(path), backend_kwargs={"indexpath": ""})
-    da = ds[list(ds.data_vars)[0]]
-    data = da.values.squeeze().astype("float32")
-    lat, lon = da.latitude.values, da.longitude.values
-    if lat.ndim == 1:
-        lon, lat = np.meshgrid(lon, lat)
-    lon = (lon + 180) % 360 - 180
-    keep = (lat > 38) & (lat < 60) & (lon > -80) & (lon < -40)
-    src, vals = xyz(lat[keep], lon[keep]), data[keep]
-    print(f"  {path.name}: units={da.attrs.get('units')} raw max={np.nanmax(vals):.3f}")
-    if kind == "depth_m":
-        if np.nanmax(vals) > 5:
-            raise ValueError("snow depth does not look like metres, check units")
-        vals = vals * 100
-    elif kind == "swe":
-        vals = vals * SLR / 10
-    key = (data.shape, float(lat[0, 0]), float(lon[0, 0]))
-    if key not in GRIDS:   # neighbour search is slow, so do it once per model grid
-        tree = cKDTree(src)
-        spacing = np.median(tree.query(src[::50], k=2)[0][:, 1])
-        GRIDS[key] = (*tree.query(xyz(LAT, LON), k=4, workers=-1), spacing)
-    dist, idx, spacing = GRIDS[key]
-    w = 1 / np.maximum(dist, 1e-9) ** 2 * np.isfinite(vals[idx])
-    total = w.sum(1)
-    out = (np.nan_to_num(vals[idx]) * w).sum(1) / np.where(total > 0, total, 1)
-    out[(total == 0) | (dist[:, 0] > 1.5 * spacing)] = np.nan
-    return np.maximum(out, 0).reshape(LAT.shape)
+
+    ds = cfgrib.open_dataset(
+        str(path),
+        backend_kwargs={"indexpath": ""}
+    )
+
+    try:
+        variables = list(ds.data_vars)
+
+        if len(variables) != 1:
+            raise ValueError(
+                f"Expected one GRIB variable, found: {variables}"
+            )
+
+        da = ds[variables[0]]
+
+        data = da.values.squeeze().astype("float32")
+
+        lat = da.latitude.values
+        lon = da.longitude.values
+
+        if lat.ndim == 1:
+            lon, lat = np.meshgrid(lon, lat)
+
+        lon = (lon + 180) % 360 - 180
+
+        keep = (
+            (lat > 38) & (lat < 60) &
+            (lon > -80) & (lon < -40)
+        )
+
+        vals = data[keep].copy()
+
+        if not np.isfinite(vals).any():
+            raise ValueError("GRIB field contains no valid data")
+
+        attrs = da.attrs
+
+        units = (
+            attrs.get("units")
+            or attrs.get("GRIB_units")
+            or "unknown"
+        )
+
+        param = {
+            "shortName": attrs.get("GRIB_shortName"),
+            "paramId": attrs.get("GRIB_paramId"),
+            "name": attrs.get("GRIB_name")
+        }
+
+        raw_max = float(np.nanmax(vals))
+
+        print(
+            f"  {path.name}: "
+            f"units={units} "
+            f"raw max={raw_max:.3f} "
+            f"parameter={param}"
+        )
+
+        normalized_units = (
+            str(units).lower()
+            .replace(" ", "")
+            .replace("**", "^")
+        )
+
+        # Snow depth in metres.
+        if kind == "depth_m":
+
+            if normalized_units not in ("m", "meter", "metre", "meters", "metres"):
+                raise ValueError(
+                    f"Expected snow depth in metres, got {units}"
+                )
+
+            vals *= 100.0
+
+        # Snow water equivalent -> estimated snowfall depth.
+        elif kind == "swe":
+
+            if normalized_units in (
+                "kgm^-2", "kgm-2", "kg/m^2", "kg/m2"
+            ):
+                pass  # 1 kg/m2 = 1 mm SWE
+
+            elif normalized_units in ("m", "meter", "metre"):
+                vals *= 1000.0
+
+            elif normalized_units == "unknown":
+                print(
+                    "  WARNING: SWE units unavailable; "
+                    "assuming kg/m2 based on selected product"
+                )
+
+            else:
+                raise ValueError(
+                    f"Unexpected SWE units: {units}"
+                )
+
+            vals *= SLR / 10.0
+
+        # Liquid precipitation: kg/m2 -> mm.
+        elif kind == "water":
+
+            if normalized_units in (
+                "kgm^-2", "kgm-2", "kg/m^2", "kg/m2"
+            ):
+                pass
+
+            elif normalized_units in ("m", "meter", "metre"):
+                vals *= 1000.0
+
+            elif normalized_units == "unknown":
+                print(
+                    "  WARNING: precipitation units unavailable; "
+                    "assuming kg/m2 based on selected accumulation product"
+                )
+
+            else:
+                raise ValueError(
+                    f"Unexpected precipitation units: {units}"
+                )
+
+        else:
+            raise ValueError(f"Unknown conversion kind: {kind}")
+
+        src = xyz(lat[keep], lon[keep])
+
+        # Identify source grid.
+        key = (
+            data.shape,
+            float(lat[0, 0]),
+            float(lon[0, 0])
+        )
+
+        if key not in GRIDS:
+            tree = cKDTree(src)
+
+            spacing = np.median(
+                tree.query(src[::50], k=2)[0][:, 1]
+            )
+
+            GRIDS[key] = (
+                *tree.query(xyz(LAT, LON), k=4, workers=-1),
+                spacing
+            )
+
+        dist, idx, spacing = GRIDS[key]
+
+        w = (
+            1 / np.maximum(dist, 1e-9) ** 2
+            * np.isfinite(vals[idx])
+        )
+
+        total = w.sum(1)
+
+        out = (
+            (np.nan_to_num(vals[idx]) * w).sum(1)
+            / np.where(total > 0, total, 1)
+        )
+
+        out[
+            (total == 0) |
+            (dist[:, 0] > 1.5 * spacing)
+        ] = np.nan
+
+        return np.maximum(out, 0).reshape(LAT.shape)
+
+    finally:
+        ds.close()
+
 
 def blend(fields):
     """fields: [(weight, array)]. Weights are renormalised at every grid point."""
