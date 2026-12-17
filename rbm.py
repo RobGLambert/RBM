@@ -7,7 +7,7 @@ import numpy as np
 import requests
 from scipy.spatial import cKDTree
 
-LEADS = range(24, 85, 3)  # hours from cycle to the END of each 24 h window
+LEADS = range(24, 85, 6)  # hours from cycle to the END of each 24 h window
 SLR = float(os.getenv("RBM_SLR", "10"))     # only used if snow comes as water equivalent
 MIN_MODELS = 2
 OUT = Path("site")

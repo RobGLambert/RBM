@@ -1,33 +1,124 @@
-<!doctype html><html lang="en"><meta charset="utf-8">
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Rob’s Blend of Models</title>
 <style>
-:root{color-scheme:light dark;--bg:#f4f7f8;--fg:#14242d;--warn:#9a3b00}
-@media(prefers-color-scheme:dark){:root{--bg:#101b22;--fg:#e4edf0;--warn:#ffb27a}}
-body{background:var(--bg);color:var(--fg);font:16px/1.5 system-ui;max-width:1000px;margin:auto;padding:1rem}
-img{max-width:100%;background:#fff}select{font:inherit;margin-right:.5rem}#warn{color:var(--warn)}
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f7f8;
+    --fg: #14242d;
+    --warn: #9a3b00
+  }
+
+  @media(prefers-color-scheme:dark) {
+    :root {
+      --bg: #101b22;
+      --fg: #e4edf0;
+      --warn: #ffb27a
+    }
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.5 system-ui;
+    max-width: 1000px;
+    margin: auto;
+    padding: 1rem
+  }
+
+  img {
+    max-width: 100%;
+    background: #fff
+  }
+
+  select {
+    font: inherit;
+    margin-right: .5rem
+  }
+
+  #warn {
+    color: var(--warn)
+  }
 </style>
 <h1>Rob’s Blend of Models</h1>
-<select id="p" aria-label="Product"><option value="snow">Snow</option><option value="precip">Precipitation</option></select>
-<select id="d" aria-label="Area"><option value="atlantic">Atlantic</option><option value="maritimes">Maritimes</option></select>
-<p><label>Window ends at <output id="out"></output><br><input id="h" type="range" min="24" max="84" step="3" value="24" style="width:100%"></label></p>
-<p id="warn"></p><img id="map" alt="Blended 24 hour accumulation map"><ul id="runs"></ul>
+<select id="p" aria-label="Product">
+  <option value="snow">Snow</option>
+  <option value="precip">Precipitation</option>
+</select>
+<select id="d" aria-label="Area">
+  <option value="atlantic">Atlantic</option>
+  <option value="maritimes">Maritimes</option>
+</select>
+<p><label>Window ends at <output id="out"></output><br><input id="h" type="range" min="24" max="84" step="3" value="24"
+      style="width:100%"></label></p>
+<p id="warn"></p><img id="map" alt="Blended 24 hour accumulation map">
+<ul id="runs"></ul>
+
 <script>
-let s;
-function draw(){
-  const rows=s.products[p.value][h.value];
-  const end=new Date(Date.parse(s.cycle)+h.value*36e5).toISOString().slice(0,13).replace('T',' ');
-  out.textContent=`T+${h.value} h, ${end}Z`+(rows?'':' (not available)');
-  map.hidden=!rows;
-  if(rows) map.src=`${p.value}_${d.value}_${h.value.padStart(3,'0')}.png?v=${s.cycle}`;
-  runs.replaceChildren(...(rows||[]).map(u=>{
-    const li=document.createElement('li');
-    li.textContent=`${u.model} ${u.run} +${u.fhr} h: ${Math.round(u.weight*100)}% ${u.note}`;
-    return li}));
-}
-fetch('status.json',{cache:'no-store'}).then(r=>r.json()).then(j=>{
-  s=j;
-  if(Date.now()-new Date(s.cycle)>18*36e5) warn.textContent='This forecast is stale. Check the latest Actions run.';
-  p.onchange=d.onchange=h.oninput=draw;draw();
-}).catch(()=>warn.textContent='No forecast has been published yet.');
-</script></html>
+  let s;
+
+  function draw() {
+    const rows = s.products[p.value][h.value];
+
+    const end = new Date(
+      Date.parse(s.cycle) + Number(h.value) * 36e5
+    ).toISOString().slice(0, 13).replace('T', ' ');
+
+    out.textContent = `T+${h.value} h, ${end}Z` +
+      (rows ? '' : ' (not available)');
+
+    map.hidden = !rows;
+
+    if (rows) {
+      map.src = `${p.value}_${d.value}_${h.value.padStart(3, '0')}.png?v=${s.cycle}`;
+    } else {
+      map.removeAttribute('src');
+    }
+
+    runs.replaceChildren(...(rows || []).map(u => {
+      const li = document.createElement('li');
+      li.textContent =
+        `${u.model} ${u.run} +${u.fhr} h: ${Math.round(u.weight * 100)}% ${u.note}`;
+      return li;
+    }));
+  }
+
+  function updateHours() {
+    const available = Object.keys(s.products[p.value])
+      .map(Number)
+      .sort((a, b) => a - b);
+
+    h.min = available[0];
+    h.max = available[available.length - 1];
+    h.step = 6;
+
+    if (!available.includes(Number(h.value))) {
+      h.value = available[0];
+    }
+
+    draw();
+  }
+
+  fetch('status.json', { cache: 'no-store' })
+    .then(r => r.json())
+    .then(j => {
+      s = j;
+
+      if (Date.now() - new Date(s.cycle) > 18 * 36e5) {
+        warn.textContent = 'This forecast is stale. Check the latest Actions run.';
+      }
+
+      p.onchange = updateHours;
+      d.onchange = draw;
+      h.oninput = draw;
+
+      updateHours();
+    })
+    .catch(() => {
+      warn.textContent = 'No forecast has been published yet.';
+    });
+</script>
+
+</html>
