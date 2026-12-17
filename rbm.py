@@ -67,7 +67,7 @@ SNOW_PRODUCTS = {
     ]
 }
 
-DOMAINS = {"atlantic": (-78, -42, 40, 58), "maritimes": (-67, -54, 42, 48)}  # W, E, S, N
+DOMAINS = {"atlantic": (-78, -42, 40, 58), "maritimes": (-70, -58, 42, 48)}  # W, E, S, N
 
 # Regular target grid, so the blend still works if HRDPS is missing
 LON, LAT = np.meshgrid(np.arange(-78, -41.99, 0.03), np.arange(40, 58.01, 0.025))
